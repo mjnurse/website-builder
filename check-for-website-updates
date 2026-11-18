@@ -57,7 +57,7 @@ echo
 cecho lgre "Checking local mjnurse-website git repository for uncommitted changes..."
 
 changes_yn=n
-for d in /home/martin/mjnurse/mjnurse-website \
+for d in $HOME/mjnurse/mjnurse-website \
         ; do
     cd $d
     if [[ "$(git status --short)" != "" ]]; then
