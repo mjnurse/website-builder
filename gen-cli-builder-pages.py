@@ -4,7 +4,7 @@ import glob
 from pathlib import Path
 import subprocess
 
-mjnroot = os.path.join("/home", "martin", "mjnurse")
+mjnroot = os.path.join(os.path.expanduser("~"), "mjnurse")
 cli_home = os.path.join(mjnroot, "cli-builder")
 web_base = os.path.join(mjnroot, "mjnurse-website", "other", "cli_builder")
 

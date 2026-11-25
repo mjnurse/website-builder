@@ -22,7 +22,7 @@ AUTHOR
 help_line="Creates a new website article: article <title: spaces allowed>"
 web_desc_line="Creates a new website article"
 
-web_home="/home/martin/mjnurse/mjnurse-website"
+web_home="$HOME/mjnurse/mjnurse-website"
 
 if [ "$1" == "-h" ] || [ "$1" == "--help" ]; then
    echo "$help_text"

@@ -1,10 +1,162 @@
 #!/usr/bin/env bash
 
-if [[ "$1" == "-f" ]]; then
-    FORCE_PUSH=true
-else
-    FORCE_PUSH=false
-fi
+FORCE_PUSH=false
+for arg in "$@"; do
+    case "$arg" in
+        -f|--force)
+            FORCE_PUSH=true
+            ;;
+    esac
+done
+
+to_upper() {
+    printf '%s' "$1" | tr '[:lower:]' '[:upper:]'
+}
+
+is_rebase_in_progress() {
+    local git_dir
+    git_dir="$(git rev-parse --git-dir 2>/dev/null)" || return 1
+    [[ -d "$git_dir/rebase-merge" || -d "$git_dir/rebase-apply" ]]
+}
+
+is_merge_in_progress() {
+    local git_dir
+    git_dir="$(git rev-parse --git-dir 2>/dev/null)" || return 1
+    [[ -f "$git_dir/MERGE_HEAD" ]]
+}
+
+has_unmerged_conflicts() {
+    [[ -n "$(git diff --name-only --diff-filter=U 2>/dev/null)" ]]
+}
+
+find_conflict_marker_files() {
+    local status_line xy file
+    while IFS= read -r status_line; do
+        [[ -z "$status_line" ]] && continue
+        xy="${status_line:0:2}"
+        file="${status_line:3}"
+        if [[ "$xy" == R* || "$xy" == C* ]]; then
+            file="${file#* -> }"
+        fi
+        if [[ -f "$file" && ! -L "$file" ]]; then
+            if grep -qE '^<<<<<<< ' "$file" 2>/dev/null && grep -qE '^>>>>>>> ' "$file" 2>/dev/null; then
+                printf '%s\n' "$file"
+            fi
+        fi
+    done < <(git -c core.quotepath=false status --porcelain)
+}
+
+get_branch() {
+    git symbolic-ref --short -q HEAD 2>/dev/null
+}
+
+get_ahead_behind() {
+    local branch="$1"
+    ahead_count=0
+    behind_count=0
+    if git rev-parse --verify "origin/$branch" >/dev/null 2>&1; then
+        local counts
+        counts="$(git rev-list --left-right --count "origin/${branch}...HEAD" 2>/dev/null)"
+        if [[ -n "$counts" ]]; then
+            read -r behind_count ahead_count <<< "$counts"
+        fi
+    fi
+}
+
+resolve_merge_conflicts() {
+    local side="$1" # "ours" (local) or "theirs" (remote)
+    local status_line xy file
+    while IFS= read -r status_line; do
+        [[ -z "$status_line" ]] && continue
+        xy="${status_line:0:2}"
+        file="${status_line:3}"
+        case "$xy" in
+            UU|AA|DD|AU|UA|DU|UD)
+                if [[ "$side" == "ours" ]]; then
+                    if [[ "$xy" == "DU" || "$xy" == "DD" ]]; then
+                        git rm -f -- "$file"
+                    else
+                        git checkout --ours -- "$file" && git add -- "$file"
+                    fi
+                else
+                    if [[ "$xy" == "UD" || "$xy" == "DD" ]]; then
+                        git rm -f -- "$file"
+                    else
+                        git checkout --theirs -- "$file" && git add -- "$file"
+                    fi
+                fi
+                ;;
+        esac
+    done < <(git -c core.quotepath=false status --porcelain)
+}
+
+merge_and_push() {
+    local repo_name="$1"
+    local branch="$2"
+
+    get_ahead_behind "$branch"
+
+    if (( behind_count > 0 )); then
+        echo "Merging $behind_count remote commit(s) from origin/$branch..."
+        if ! git pull --no-rebase --no-edit origin "$branch"; then
+            if is_merge_in_progress; then
+                echo "Merge conflict encountered in $HOME/mjnurse/$repo_name!"
+                git status --short
+                local res=""
+                local res_up=""
+                while [[ "$res_up" != "L" && "$res_up" != "R" && "$res_up" != "M" && "$res_up" != "A" ]]; do
+                    echo
+                    read -r -p "Resolve conflict using [L]ocal (this machine), [R]emote (GitHub), [M]anual, or [A]bort merge [lrmA]? " res
+                    res_up="$(to_upper "${res:-A}")"
+                done
+                case "$res_up" in
+                    L)
+                        resolve_merge_conflicts ours
+                        if ! git commit --no-edit; then
+                            echo "ERROR: Failed to commit merge resolution. Aborting merge."
+                            git merge --abort
+                            return 1
+                        fi
+                        echo "Merge conflict resolved using local version."
+                        ;;
+                    R)
+                        resolve_merge_conflicts theirs
+                        if ! git commit --no-edit; then
+                            echo "ERROR: Failed to commit merge resolution. Aborting merge."
+                            git merge --abort
+                            return 1
+                        fi
+                        echo "Merge conflict resolved using remote version."
+                        ;;
+                    M)
+                        echo "Leaving merge conflict in $HOME/mjnurse/$repo_name for manual resolution, then re-run."
+                        return 1
+                        ;;
+                    A)
+                        git merge --abort
+                        echo "Merge aborted in $HOME/mjnurse/$repo_name (local commits preserved)."
+                        return 1
+                        ;;
+                esac
+            else
+                echo "ERROR: 'git pull --no-rebase' failed in $HOME/mjnurse/$repo_name."
+                return 1
+            fi
+        fi
+    fi
+
+    get_ahead_behind "$branch"
+    if (( ahead_count > 0 )); then
+        if git push origin "$branch"; then
+            echo "Changes pushed to GitHub."
+        else
+            echo "ERROR: 'git push' failed - changes NOT pushed."
+            return 1
+        fi
+    else
+        echo "Repository is up to date with GitHub."
+    fi
+}
 
 echo "===================================="
 echo "Pushing website changes to GitHub..."
@@ -15,43 +167,155 @@ for d in website-builder mjnurse-website mjnurse.github.io; do
     echo "${d//?/-}"
     echo "$d"
     echo "${d//?/-}"
-    if [[ ! -d ~/mjnurse/$d ]]; then
-        echo "Directory ~/mjnurse/$d does not exist."
+    if [[ ! -d "$HOME/mjnurse/$d" ]]; then
+        echo "Directory $HOME/mjnurse/$d does not exist."
         continue
     fi
-    cd ~/mjnurse/$d
+    cd "$HOME/mjnurse/$d" || continue
     commit_message=""
-    git fetch
+
+    if ! git fetch --quiet origin; then
+        echo "ERROR: 'git fetch' failed in $HOME/mjnurse/$d (check network/auth)."
+        continue
+    fi
+
+    # Guard against an unfinished rebase
+    if is_rebase_in_progress; then
+        echo "WARNING: Rebase already in progress in $HOME/mjnurse/$d."
+        git status --short
+        read -r -p "Continue rebase (C), abort rebase (A), or skip (S) [caS]? " rb_choice
+        rb_choice="$(to_upper "${rb_choice:-S}")"
+        if [[ "$rb_choice" == "A" ]]; then
+            git rebase --abort
+            echo "Rebase aborted."
+        elif [[ "$rb_choice" == "C" ]]; then
+            git add -A
+            if GIT_EDITOR=true git rebase --continue; then
+                branch="$(get_branch)"
+                merge_and_push "$d" "${branch:-main}"
+            else
+                echo "ERROR: Could not complete rebase in $HOME/mjnurse/$d."
+            fi
+            continue
+        else
+            continue
+        fi
+    fi
+
+    # Guard against an unfinished merge
+    if is_merge_in_progress; then
+        echo "WARNING: Merge already in progress in $HOME/mjnurse/$d."
+        git status --short
+        read -r -p "Continue merge (C), use [L]ocal, use [R]emote, [A]bort merge, or [S]kip [clraS]? " mg_choice
+        mg_choice="$(to_upper "${mg_choice:-S}")"
+        case "$mg_choice" in
+            A)
+                git merge --abort
+                echo "Merge aborted."
+                ;;
+            L)
+                resolve_merge_conflicts ours
+                if git commit --no-edit; then
+                    branch="$(get_branch)"
+                    merge_and_push "$d" "${branch:-main}"
+                else
+                    echo "ERROR: Could not complete merge in $HOME/mjnurse/$d."
+                fi
+                continue
+                ;;
+            R)
+                resolve_merge_conflicts theirs
+                if git commit --no-edit; then
+                    branch="$(get_branch)"
+                    merge_and_push "$d" "${branch:-main}"
+                else
+                    echo "ERROR: Could not complete merge in $HOME/mjnurse/$d."
+                fi
+                continue
+                ;;
+            C)
+                if [[ -n "$(git diff --name-only --diff-filter=U)" ]]; then
+                    echo "ERROR: Unresolved conflicts still exist in $HOME/mjnurse/$d."
+                elif git commit --no-edit; then
+                    branch="$(get_branch)"
+                    merge_and_push "$d" "${branch:-main}"
+                else
+                    echo "ERROR: Could not complete merge in $HOME/mjnurse/$d."
+                fi
+                continue
+                ;;
+            *)
+                continue
+                ;;
+        esac
+    fi
+
+    # Guard against unmerged conflicts outside a merge/rebase (e.g. from 'git stash pop')
+    if has_unmerged_conflicts; then
+        echo "ERROR: Unresolved conflicts exist in $HOME/mjnurse/$d:"
+        git diff --name-only --diff-filter=U
+        echo "       Resolve them (or run 'clr -p') before pushing. Skipping."
+        continue
+    fi
+
+    branch="$(get_branch)"
+    if [[ -z "$branch" ]]; then
+        echo "ERROR: Detached HEAD in $HOME/mjnurse/$d - checkout main first, then re-run."
+        continue
+    fi
+
+    get_ahead_behind "$branch"
+
     if [[ -n "$(git status --porcelain)" ]]; then
+        conflict_files="$(find_conflict_marker_files)"
+        if [[ -n "$conflict_files" ]]; then
+            echo "ERROR: Git conflict markers (<<<<<<< / >>>>>>>) found in modified file(s) in $HOME/mjnurse/$d:"
+            printf '%s\n' "$conflict_files"
+            if $FORCE_PUSH; then
+                echo "       Refusing to auto-commit while conflict markers are present. Skipping."
+                continue
+            fi
+            read -r -p "Conflict markers detected. Still proceed to commit prompt [yN]? " cm_override
+            if [[ "$(to_upper "${cm_override:-N}")" != "Y" ]]; then
+                echo "Skipping $HOME/mjnurse/$d. Resolve conflict markers first, then re-run."
+                continue
+            fi
+        fi
         git status
         if $FORCE_PUSH; then
             choice="Y"
         else
             choice=""
             while [[ "$choice" == "" ]]; do
-                read -p "Push changes to GitHub ([d]iff - show changes, specify commit message [c])? [dycN] " choice
-                choice="${choice:-N}"
-                if [[ "${choice^}" == "D" ]]; then
+                read -r -p "Push changes to GitHub ([d]iff - show changes, specify commit message [c])? [dycN] " choice
+                choice="$(to_upper "${choice:-N}")"
+                if [[ "$choice" == "D" ]]; then
                     git diff
                     choice=""
-                elif [[ "${choice^}" == "C" ]]; then
-                    read -p "Enter commit message (blank defaults to 'various'): " commit_message
+                elif [[ "$choice" == "C" ]]; then
+                    read -r -p "Enter commit message (blank defaults to 'various'): " commit_message
                     choice="Y"
                 fi
             done
         fi
-        if [[ "${choice^}" == "Y" ]]; then
-            git add .
-            git commit -m "${commit_message:-various}"
-            if ! git pull --rebase origin main; then
-                echo "ERROR: 'git pull --rebase' failed (conflicts?) - resolve in ~/mjnurse/$d, then re-run."
-                continue
-            fi
-            if git push origin main; then
-                echo "Changes pushed to GitHub."
+        if [[ "$choice" == "Y" ]]; then
+            git add -A
+            if git commit -m "${commit_message:-various}"; then
+                merge_and_push "$d" "$branch"
             else
-                echo "ERROR: 'git push' failed - changes NOT pushed."
+                echo "ERROR: 'git commit' failed in $HOME/mjnurse/$d."
             fi
+        fi
+    elif (( ahead_count > 0 || behind_count > 0 )); then
+        echo "Clean working tree (ahead $ahead_count, behind $behind_count)."
+        if $FORCE_PUSH; then
+            sync_choice="Y"
+        else
+            read -r -p "Sync (merge/push) changes with GitHub? [yN] " sync_choice
+            sync_choice="$(to_upper "${sync_choice:-N}")"
+        fi
+        if [[ "$sync_choice" == "Y" ]]; then
+            merge_and_push "$d" "$branch"
         fi
     else
         echo "No changes to push."

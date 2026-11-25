@@ -158,7 +158,9 @@ def main():
         if not file_list:
             print(f"No files found for pack: {pack_name}")
             continue
-        
+
+        file_list.sort()
+
         # Run pack command
         pack_cmd = ['pack', '-s', '-f', '-n', pack_name] + file_list
         try:

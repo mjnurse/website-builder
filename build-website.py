@@ -533,8 +533,8 @@ def build(src='content', out='site', templates_dir='templates'):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='Build a simple static site from Markdown')
-    parser.add_argument('--src', '-s', default='/home/martin/mjnurse/mjnurse-website', help='Source content directory')
-    parser.add_argument('--out', '-o', default='/home/martin/mjnurse/mjnurse.github.io', help='Output directory')
+    parser.add_argument('--src', '-s', default=os.path.join(os.path.expanduser('~'), 'mjnurse', 'mjnurse-website'), help='Source content directory')
+    parser.add_argument('--out', '-o', default=os.path.join(os.path.expanduser('~'), 'mjnurse', 'mjnurse.github.io'), help='Output directory')
     parser.add_argument('--templates', '-t', default='templates', help='Templates directory')
     args = parser.parse_args()
     print(args)

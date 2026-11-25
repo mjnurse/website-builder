@@ -96,7 +96,7 @@ fi
 
 echo
 echo "IMAGE DESTINATION"
-cd /home/martin/mjnurse/mjnurse-website
+cd "$HOME/mjnurse/mjnurse-website"
 
 find . -name images -print | sort > $tmp
 num=1

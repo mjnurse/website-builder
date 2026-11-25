@@ -1,17 +1,109 @@
 #!/usr/bin/env bash
 
-if [[ "$1" == "-d" || "$1" == "--daily" ]]; then
-    today=$(date +"%Y-%m-%d")
-    last_day="$(cat $HOME/.local/state/website-last_build_date.txt 2>/dev/null)"
-    if [ "$today" == "$last_day" ]; then
+DAILY_MODE=false
+PUSH_ARGS=()
+
+for arg in "$@"; do
+    case "$arg" in
+        -d|--daily)
+            DAILY_MODE=true
+            ;;
+        -f|--force)
+            PUSH_ARGS+=("-f")
+            ;;
+    esac
+done
+
+LAST_BUILD_FILE="$HOME/.local/state/website-last-build-date.txt"
+if $DAILY_MODE; then
+    today="$(date +"%Y-%m-%d")"
+    last_day="$(cat "$LAST_BUILD_FILE" 2>/dev/null)"
+    if [[ "$today" == "$last_day" ]]; then
         echo "Website already built today ($today). Skipping build."
         exit 0
     fi
-    echo "$today" > $HOME/.local/state/website-last_build_date.txt
 fi
 
-cd $HOME/mjnurse/website-builder
-source .venv/bin/activate
+# Ensure bash helper scripts (sck, n, pack, h, etc.) are on PATH on both Mac and WSL
+export PATH="$HOME/mjnurse/bash:$PATH"
+
+pull_repo() {
+    local repo_dir="$1"
+    local repo_name
+    repo_name="$(basename "$repo_dir")"
+
+    if [[ ! -d "$repo_dir/.git" ]]; then
+        return 0
+    fi
+
+    echo "Pulling latest changes in $repo_name..."
+    (
+        cd "$repo_dir" || exit 1
+
+        local git_dir
+        git_dir="$(git rev-parse --git-dir 2>/dev/null)" || exit 1
+        if [[ -d "$git_dir/rebase-merge" || -d "$git_dir/rebase-apply" || -f "$git_dir/MERGE_HEAD" ]] || [[ -n "$(git diff --name-only --diff-filter=U 2>/dev/null)" ]]; then
+            echo "ERROR: Rebase, merge, or unresolved conflict in progress in $repo_dir - resolve it first (e.g. run 'clr -p')."
+            exit 1
+        fi
+
+        local branch
+        branch="$(git symbolic-ref --short -q HEAD 2>/dev/null)"
+        if [[ -z "$branch" ]]; then
+            echo "ERROR: Detached HEAD in $repo_dir - checkout a branch first."
+            exit 1
+        fi
+
+        if ! git fetch --quiet origin; then
+            echo "ERROR: Failed to fetch remote changes in $repo_dir."
+            exit 1
+        fi
+
+        local behind_count=0
+        if git rev-parse --verify "origin/$branch" >/dev/null 2>&1; then
+            behind_count="$(git rev-list --count "HEAD..origin/$branch" 2>/dev/null || echo 0)"
+        fi
+
+        if (( behind_count == 0 )); then
+            echo "  $repo_name is already up to date."
+            exit 0
+        fi
+
+        # Never auto-stash/pop: a conflicted stash pop leaves conflict markers without MERGE_HEAD.
+        if [[ -n "$(git status --porcelain)" ]]; then
+            echo "  $repo_name has uncommitted local changes and is $behind_count commit(s) behind origin/$branch; attempting safe fast-forward..."
+            if ! git pull --ff-only origin "$branch"; then
+                echo "ERROR: Cannot fast-forward $repo_dir safely with uncommitted local changes."
+                echo "       No files were modified. Run 'clr -p' to commit and merge cleanly, then re-run."
+                exit 1
+            fi
+            exit 0
+        fi
+
+        echo "  Merging $behind_count remote commit(s) into $repo_name..."
+        if ! git pull --no-rebase --no-edit origin "$branch"; then
+            if [[ -f "$git_dir/MERGE_HEAD" ]]; then
+                git merge --abort 2>/dev/null
+                echo "ERROR: Merge conflict while pulling $repo_dir (merge aborted to keep working tree clean)."
+            else
+                echo "ERROR: Failed to pull $repo_dir."
+            fi
+            echo "       Run 'clr -p' to merge and resolve cleanly, then re-run."
+            exit 1
+        fi
+    ) || return 1
+}
+
+echo "Syncing repositories before building..."
+for repo in bash cli-builder python website-builder mjnurse-website mjnurse.github.io; do
+    pull_repo "$HOME/mjnurse/$repo" || exit 1
+done
+
+cd "$HOME/mjnurse/website-builder" || exit 1
+if [[ -f ".venv/bin/activate" ]]; then
+    # shellcheck disable=SC1091
+    source .venv/bin/activate
+fi
 
 for f in gen*.py; do
     echo "Running $f"
@@ -23,11 +115,16 @@ n -m > ../mjnurse-website/notes/miscellaneous_notes.md
 
 echo "Building site"
 
-cp $HOME/mjnurse/mjnurse-website/static/* $HOME/mjnurse/mjnurse.github.io/static
+cp "$HOME/mjnurse/mjnurse-website/static/"* "$HOME/mjnurse/mjnurse.github.io/static"
 python3 build-website.py --src ../mjnurse-website --out ../mjnurse.github.io || exit 1
 
-cd $HOME/mjnurse/mjnurse.github.io
-$HOME/mjnurse/website-builder/revert-date-only-changes
+cd "$HOME/mjnurse/mjnurse.github.io" || exit 1
+"$HOME/mjnurse/website-builder/revert-date-only-changes"
 
-cd $HOME/mjnurse/website-builder
-push-website $1
+if $DAILY_MODE; then
+    mkdir -p "$(dirname "$LAST_BUILD_FILE")"
+    echo "$today" > "$LAST_BUILD_FILE"
+fi
+
+cd "$HOME/mjnurse/website-builder" || exit 1
+"$HOME/mjnurse/website-builder/push-website" "${PUSH_ARGS[@]}"
