@@ -92,7 +92,7 @@ fi
 
 if [[ "$build_yn" == "y" ]]; then
     cecho lmag "Running build-website..."
-    "$script_dir/build-website"
+    "$script_dir/build-website -f"
 else
     cecho lmag "Run build-website to rebuild the website"
 fi
