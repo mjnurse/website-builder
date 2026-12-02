@@ -477,16 +477,28 @@ def build(src='content', out='site', templates_dir='templates'):
     recent_facts = extract_recent_facts(facts_md_path, limit=10)
     facts_html = ''
     if recent_facts:
-        facts_html = '\n<h2><a href="/facts.html">Facts!</a></h2>\n<ul>\n'
+        facts_html = '\n<h2>Recent Facts</h2>\n<ul class="page-list">\n'
         for fact in recent_facts:
+            date_html = ''
+            fact_text = fact
+            date_match = re.search(r'(?:\s*-\s*|\s+)\*(\d{4}-\d{2}-\d{2})\*\s*$', fact_text)
+            if date_match:
+                try:
+                    date_str = datetime.strptime(date_match.group(1), '%Y-%m-%d').strftime('%d/%m/%y')
+                    date_html = f' <span class="page-date">- {date_str}</span>'
+                    fact_text = fact_text[:date_match.start()].rstrip()
+                except ValueError:
+                    pass
             fact_rendered = markdown.markdown(
-                fact,
+                fact_text,
                 extensions=['fenced_code', 'codehilite', 'tables', 'toc', 'attr_list', 'md_in_html']
             ).strip()
             single_p = re.fullmatch(r'<p>(.*)</p>', fact_rendered, re.DOTALL)
             if single_p and '<p>' not in single_p.group(1):
                 fact_rendered = single_p.group(1)
-            facts_html += f'  <li>{fact_rendered}</li>\n'
+            # Avoid nested <a> tags inside the outer link to /facts.html
+            fact_rendered = re.sub(r'</?a\b[^>]*>', '', fact_rendered)
+            facts_html += f'  <li><a href="/facts.html"><span class="page-number">&bull;</span><span>{fact_rendered}{date_html}</span></a></li>\n'
         facts_html += '</ul>\n'
 
     # Sort pages by modification time (newest first), excluding asset/static pages
