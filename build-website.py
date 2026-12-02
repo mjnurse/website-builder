@@ -158,6 +158,32 @@ def build_search_index(pages):
     return documents
 
 
+def extract_recent_facts(facts_md_path, limit=10):
+    """Extract up to `limit` most recent facts from facts.md between FACTS:START and FACTS:END."""
+    if not os.path.isfile(facts_md_path):
+        return []
+    with open(facts_md_path, 'r', encoding='utf-8') as fh:
+        content = fh.read()
+    _, body = extract_frontmatter(content)
+    match = re.search(r'<!--\s*FACTS:START\s*-->(.*?)<!--\s*FACTS:END\s*-->', body, re.DOTALL)
+    if not match:
+        return []
+    facts_section = match.group(1).strip()
+    if not facts_section:
+        return []
+
+    raw_blocks = [b.strip() for b in re.split(r'\n\s*\n', facts_section) if b.strip()]
+    facts = []
+    for block in raw_blocks:
+        lines = [line.strip() for line in block.split('\n') if line.strip()]
+        if lines and all(re.match(r'^[-*+]\s+', line) for line in lines):
+            for line in lines:
+                facts.append(re.sub(r'^[-*+]\s+', '', line))
+        else:
+            facts.append(block)
+    return facts[:limit]
+
+
 def build(src='content', out='site', templates_dir='templates'):
     env = Environment(loader=FileSystemLoader(templates_dir), autoescape=select_autoescape(['html', 'xml']))
     page_tpl = env.get_template('page.html')
@@ -181,6 +207,25 @@ def build(src='content', out='site', templates_dir='templates'):
         # Use first letter of display name as shortcut (in lowercase)
         shortcut = display_name[0].lower() if display_name else ''
         section_info[section] = {'display': display_name, 'shortcut': shortcut}
+
+    # Build top-level navigation items (sections plus standalone menu pages like facts)
+    nav_items = [
+        {
+            'display': section_info[section]['display'],
+            'shortcut': section_info[section]['shortcut'],
+            'url': f"/{section.lower().replace(' ', '-')}/",
+        }
+        for section in sections
+    ]
+
+    facts_md_path = os.path.join(src, 'facts.md')
+    if os.path.isfile(facts_md_path):
+        nav_items.append({
+            'display': 'facts',
+            'shortcut': 'f',
+            'url': '/facts.html',
+        })
+        nav_items.sort(key=lambda item: item['display'].lower())
 
     # render pages
     for p in pages:
@@ -225,7 +270,7 @@ def build(src='content', out='site', templates_dir='templates'):
         # Format last updated date
         last_updated = datetime.fromtimestamp(p['mtime']).strftime('%B %d, %Y')
         page_data = {**p, 'last_updated': last_updated}
-        rendered = page_tpl.render(title=p['title'], content=html, sections=sections, section_info=section_info, page=page_data)
+        rendered = page_tpl.render(title=p['title'], content=html, nav_items=nav_items, sections=sections, section_info=section_info, page=page_data)
         with open(out_path, 'w', encoding='utf-8') as fh:
             fh.write(rendered)
 
@@ -332,7 +377,7 @@ def build(src='content', out='site', templates_dir='templates'):
         section_max_mtime = max(p['mtime'] for p in pages_in_sec) if pages_in_sec else time.time()
         section_last_updated = datetime.fromtimestamp(section_max_mtime).strftime('%B %d, %Y')
         rendered = page_tpl.render(
-            title=section, content=index_content, sections=sections, section_info=section_info, 
+            title=section, content=index_content, nav_items=nav_items, sections=sections, section_info=section_info, 
             page={'url': f'{section_url}/index.html', 'last_updated': section_last_updated})
         with open(index_path, 'w', encoding='utf-8') as fh:
             fh.write(rendered)
@@ -384,7 +429,7 @@ def build(src='content', out='site', templates_dir='templates'):
             subsec_max_mtime = max(p['mtime'] for p in subsec_pages) if subsec_pages else time.time()
             subsec_last_updated = datetime.fromtimestamp(subsec_max_mtime).strftime('%B %d, %Y')
             rendered = page_tpl.render(
-                title=subsec_name, content=subsec_content, sections=sections, section_info=section_info, 
+                title=subsec_name, content=subsec_content, nav_items=nav_items, sections=sections, section_info=section_info, 
                 page={'url': f'{section_url}/{subsec_url}/index.html', 'last_updated': subsec_last_updated})
             with open(subsec_out_path, 'w', encoding='utf-8') as fh:
                 fh.write(rendered)
@@ -428,13 +473,29 @@ def build(src='content', out='site', templates_dir='templates'):
 '''
         tiles_html += '</div>\n\n'
     
+    # Load up to 10 most recent facts from facts.md
+    recent_facts = extract_recent_facts(facts_md_path, limit=10)
+    facts_html = ''
+    if recent_facts:
+        facts_html = '\n<h2><a href="/facts.html">Facts!</a></h2>\n<ul>\n'
+        for fact in recent_facts:
+            fact_rendered = markdown.markdown(
+                fact,
+                extensions=['fenced_code', 'codehilite', 'tables', 'toc', 'attr_list', 'md_in_html']
+            ).strip()
+            single_p = re.fullmatch(r'<p>(.*)</p>', fact_rendered, re.DOTALL)
+            if single_p and '<p>' not in single_p.group(1):
+                fact_rendered = single_p.group(1)
+            facts_html += f'  <li>{fact_rendered}</li>\n'
+        facts_html += '</ul>\n'
+
     # Sort pages by modification time (newest first), excluding asset/static pages
     recent_pages = [p for p in pages  \
                     if p.get('section') and p.get('section').lower() not in {'assets', 'static'} \
                     and p.get('url') not in {'notes/miscellaneous_notes.html', 'other/shortcut_keys.html', 'linuxbash/linux_bash_default_pack.html'}]
     recent_pages = sorted(recent_pages, key=lambda p: p['mtime'], reverse=True)[:20]
     
-    index_content = root_intro + tiles_html + '\n<h2>Recently Updated</h2>\n<ul class="page-list">\n'
+    index_content = root_intro + tiles_html + facts_html + '\n<h2>Recently Updated</h2>\n<ul class="page-list">\n'
     for i, p in enumerate(recent_pages, 1):
         date_str = datetime.fromtimestamp(p['mtime']).strftime('%d/%m/%y')
         date_html = f' <span class="page-date">- {date_str}</span>'
@@ -447,7 +508,7 @@ def build(src='content', out='site', templates_dir='templates'):
     root_last_updated = datetime.fromtimestamp(root_max_mtime).strftime('%B %d, %Y')
     page_data = {'url': 'index.html', 'hide_hero': bool(root_intro), 
                  'last_updated': root_last_updated}
-    index_html = page_tpl.render(title='Home', content=index_content, sections=sections, section_info=section_info, page=page_data)
+    index_html = page_tpl.render(title='Home', content=index_content, nav_items=nav_items, sections=sections, section_info=section_info, page=page_data)
     os.makedirs(out, exist_ok=True)
     with open(os.path.join(out, 'index.html'), 'w', encoding='utf-8') as fh:
         fh.write(index_html)

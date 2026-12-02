@@ -30,9 +30,9 @@
 
       <nav class="nav center">
         <ul class="nav__list center">
-          {% for section in sections %}
+          {% for item in nav_items %}
           <li class="nav__list-item">
-            <a class="link link--nav" href="/{{ section.lower().replace(' ', '-') }}/" data-shortcut="{{ section_info[section].shortcut }}"><strong>{{ section_info[section].shortcut }}</strong>{{ section_info[section].display[1:]|lower }}</a>
+            <a class="link link--nav" href="{{ item.url }}" data-shortcut="{{ item.shortcut }}"><strong>{{ item.shortcut }}</strong>{{ item.display[1:]|lower }}</a>
           </li>
           {% endfor %}
         </ul>
