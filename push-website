@@ -147,7 +147,7 @@ merge_and_push() {
 
     get_ahead_behind "$branch"
     if (( ahead_count > 0 )); then
-        if git push origin "$branch"; then
+        if git push --quiet origin "$branch"; then
             echo "Changes pushed to GitHub."
         else
             echo "ERROR: 'git push' failed - changes NOT pushed."

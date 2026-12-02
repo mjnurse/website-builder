@@ -24,8 +24,18 @@ if $DAILY_MODE; then
     fi
 fi
 
-# Ensure bash helper scripts (sck, n, pack, h, etc.) are on PATH on both Mac and WSL
-export PATH="$HOME/mjnurse/bash:$PATH"
+# Ensure Homebrew GNU tools (needed under cron on Mac) and bash helper scripts (sck, n, pack, h, etc.) are on PATH
+extra_path=""
+for p in \
+    /opt/homebrew/opt/coreutils/libexec/gnubin \
+    /opt/homebrew/opt/gnu-sed/libexec/gnubin \
+    /opt/homebrew/opt/findutils/libexec/gnubin \
+    /opt/homebrew/bin \
+    "$HOME/mjnurse/bash"
+do
+    [[ -d "$p" ]] && extra_path="${extra_path:+$extra_path:}$p"
+done
+export PATH="${extra_path:+$extra_path:}$PATH"
 
 pull_repo() {
     local repo_dir="$1"
