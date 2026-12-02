@@ -2,12 +2,15 @@
 
 help_text="
 NAME
-    check-for-website-updates - Check Local Repositories for uncommitted changes
+    check-for-website-updates - Check mjnurse-website for local uncommitted changes or remote GitHub updates
 
 USAGE
     check-for-website-updates [options]
 
 OPTIONS
+
+    -b|--build
+        Run build-website if changes are found.
 
     -h|--help
         Show help text.
@@ -17,8 +20,8 @@ DESCRIPTION
 AUTHOR
     mjnurse.github.io - 2026
 "
-help_line="Check Local Repositories for uncommitted changes"
-web_desc_line="Check Local Repositories for uncommitted changes"
+help_line="Check mjnurse-website for local uncommitted changes or remote GitHub updates"
+web_desc_line="Check mjnurse-website for local uncommitted changes or remote GitHub updates"
 
 # set -x
 
@@ -39,9 +42,14 @@ try="Try ${0##*/} -h for more information"
 tmp="${help_text##*USAGE}"
 usage=$(echo "Usage: ${tmp%%OPTIONS*}" | tr -d "\n" | sed "s/  */ /g")
 
-push_yn=n
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+build_yn=n
 while [[ "$1" != "" ]]; do
     case $1 in
+        -b|--build)
+            build_yn=y
+            ;;
         -h|--help)
             echo "$help_text"
             exit
@@ -54,19 +62,37 @@ while [[ "$1" != "" ]]; do
 done
 
 echo
-cecho lgre "Checking local mjnurse-website git repository for uncommitted changes..."
+cecho lgre "Checking mjnurse-website git repository for local and remote changes..."
 
 changes_yn=n
 for d in $HOME/mjnurse/mjnurse-website \
         ; do
-    cd $d
+    cd "$d" || exit 1
     if [[ "$(git status --short)" != "" ]]; then
         echo -e "${ccya}- Uncommitted changes in repo: ${clcya}$d${cdef}"
         changes_yn=y
+    fi
+    if git fetch --quiet origin; then
+        branch="$(git symbolic-ref --short -q HEAD)"
+        if [[ -n "$branch" ]] && git rev-parse --verify --quiet "origin/$branch" >/dev/null; then
+            behind="$(git rev-list --count "HEAD..origin/$branch")"
+            if (( behind > 0 )); then
+                echo -e "${ccya}- Remote origin/$branch has ${clcya}$behind${ccya} new commit(s) in repo: ${clcya}$d${cdef}"
+                git log --oneline "HEAD..origin/$branch" | sed 's/^/    /'
+                changes_yn=y
+            fi
+        fi
+    else
+        cecho lred "- Warning: failed to fetch origin for $d" >&2
     fi
 done
 if [[ "$changes_yn" == "n" ]]; then
     exit 1
 fi
 
-cecho lmag "Run build-website to rebuild the website"
+if [[ "$build_yn" == "y" ]]; then
+    cecho lmag "Running build-website..."
+    "$script_dir/build-website"
+else
+    cecho lmag "Run build-website to rebuild the website"
+fi
