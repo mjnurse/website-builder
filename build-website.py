@@ -36,7 +36,8 @@ def extract_headings(body):
                     break
             if level > 0 and level <= 6 and stripped[level:level+1] == ' ':
                 text = stripped[level:].strip()
-                slug = re.sub(r'[^\w\s-]', '', text.lower()).replace(' ', '-')
+                slug = re.sub(r'[^\w\s-]', '', text.lower())
+                slug = re.sub(r' +', '-', slug)
                 headings.append({'level': level, 'text': text, 'slug': slug})
     return headings
 
